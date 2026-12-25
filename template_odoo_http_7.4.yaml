@@ -1,0 +1,2776 @@
+zabbix_export:
+  version: '7.4'
+  template_groups:
+  - uuid: a571c0d144b14fd4a87a9d9b2aa9fcd6
+    name: Templates/Applications
+  templates:
+  - uuid: 8b17bc515ee240a885df4fed9e56067d
+    template: Odoo by HTTP
+    name: Odoo by HTTP
+    description: |-
+      Application monitoring for Odoo 17, 18, 19 and 20 over HTTP or HTTPS.
+      Needs the zabbix_monitor add-on in Odoo. No Zabbix agent, database login or log access. See README.md.
+      Operating system and PostgreSQL metrics are not included: use their own templates.
+    vendor:
+      name: Custom
+      version: 7.4-3
+    groups:
+    - name: Templates/Applications
+    items:
+    - uuid: b8e5f8a541884311aa3394d06a39d8d2
+      name: Get Odoo metrics
+      type: HTTP_AGENT
+      key: odoo.metrics
+      history: '0'
+      value_type: TEXT
+      trends: '0'
+      timeout: 20s
+      url: '{$ODOO.URL}/zabbix_monitor/metrics'
+      headers:
+      - name: X-Zabbix-Token
+        value: '{$ODOO.TOKEN}'
+      - name: X-Odoo-Database
+        value: '{$ODOO.DB}'
+      description: Read from the "Zabbix Monitor" add-on in Odoo. All dependent items are taken from this one JSON document.
+      tags:
+      - tag: component
+        value: raw
+    - uuid: 61633787e95047aa85e52e76f3036232
+      name: 'Health check: HTTP status'
+      type: HTTP_AGENT
+      key: odoo.web.health
+      delay: 1m
+      description: Status code of the Odoo health address. 200 means that Odoo answers. 0 means no connection.
+      valuemap:
+        name: HTTP status
+      preprocessing:
+      - type: CHECK_NOT_SUPPORTED
+        parameters:
+        - '-1'
+        error_handler: CUSTOM_VALUE
+        error_handler_params: HTTP/1.1 0
+      - type: JAVASCRIPT
+        parameters:
+        - |-
+          var codes = value.match(/HTTP\/[\d.]+ \d+/g);
+          return codes ? codes[codes.length - 1].split(' ')[1] : 0;
+      retrieve_mode: HEADERS
+      status_codes: ''
+      timeout: 10s
+      url: '{$ODOO.URL}{$ODOO.HEALTH.PATH}'
+      tags:
+      - tag: component
+        value: web
+      triggers:
+      - uuid: a8d88a6441ae466faa25955dbea9e59f
+        expression: count(/Odoo by HTTP/odoo.web.health,#3,"ne","200")=3
+        name: 'Odoo: Web interface is down'
+        event_name: 'Odoo: Web interface is down (HTTP status {ITEM.VALUE1})'
+        opdata: 'HTTP status: {ITEM.LASTVALUE1}'
+        priority: HIGH
+        description: 'The health address did not return 200 three times in a row. 0: no connection. 403 or 404: the reverse proxy blocks this address, or {$ODOO.URL} is wrong. 502 or 504: the reverse proxy cannot reach Odoo.'
+        tags:
+        - tag: scope
+          value: availability
+    - uuid: 5cf1ffd878e6498b905a6ca7bd71c5d2
+      name: 'Websocket health: HTTP status'
+      type: HTTP_AGENT
+      key: odoo.web.websocket
+      delay: 1m
+      description: Status code of the service behind live chat, notifications and presence. It fails when the reverse proxy does not send /websocket to gevent_port.
+      valuemap:
+        name: HTTP status
+      preprocessing:
+      - type: CHECK_NOT_SUPPORTED
+        parameters:
+        - '-1'
+        error_handler: CUSTOM_VALUE
+        error_handler_params: HTTP/1.1 0
+      - type: JAVASCRIPT
+        parameters:
+        - |-
+          var codes = value.match(/HTTP\/[\d.]+ \d+/g);
+          return codes ? codes[codes.length - 1].split(' ')[1] : 0;
+      retrieve_mode: HEADERS
+      status_codes: ''
+      timeout: 10s
+      url: '{$ODOO.URL}/websocket/health'
+      tags:
+      - tag: component
+        value: web
+      triggers:
+      - uuid: c5d30858a38540488ad7aa0004adcafd
+        expression: count(/Odoo by HTTP/odoo.web.websocket,#5,"ne","200")=5 and {$ODOO.WEBSOCKET.CHECK}=1
+        name: 'Odoo: Websocket service is down'
+        opdata: 'HTTP status: {ITEM.LASTVALUE1}'
+        priority: WARNING
+        description: Live notifications, chat and presence do not work. Check gevent_port and the /websocket rule in the reverse proxy.
+        dependencies:
+        - name: 'Odoo: Web interface is down'
+          expression: count(/Odoo by HTTP/odoo.web.health,#3,"ne","200")=3
+        tags:
+        - tag: scope
+          value: availability
+    - uuid: 01b3216a10ee4484834d2f576082e6a2
+      name: Database manager open to visitors
+      type: HTTP_AGENT
+      key: odoo.web.dbmanager
+      delay: 1h
+      description: 1 when /web/database/manager offers its backup, restore and drop forms at this address.
+      valuemap:
+        name: Yes or no
+      preprocessing:
+      - type: CHECK_NOT_SUPPORTED
+        parameters:
+        - '-1'
+        error_handler: DISCARD_VALUE
+      - type: JAVASCRIPT
+        parameters:
+        - 'return value.indexOf(''/web/database/drop'') >= 0 && value.indexOf(''disabled by the administrator'') < 0 ? 1 : 0;'
+      status_codes: ''
+      timeout: 10s
+      url: '{$ODOO.URL}/web/database/manager'
+      tags:
+      - tag: component
+        value: security
+      triggers:
+      - uuid: 79163fa08bbe40739ce73afaa4bb30d2
+        expression: last(/Odoo by HTTP/odoo.web.dbmanager)=1
+        name: 'Odoo: Database manager is open to visitors'
+        priority: WARNING
+        description: Anyone who reaches this page can try to guess the master password and download or drop the database. Set list_db = False or block /web/database in the reverse proxy.
+        tags:
+        - tag: scope
+          value: security
+    - uuid: 10d1453644c243ca9b7018a66603eb7e
+      name: Odoo version
+      type: DEPENDENT
+      key: odoo.version
+      value_type: CHAR
+      trends: '0'
+      description: Odoo release.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.version
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1d
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: process
+    - uuid: e78aa1fe457e45bc8b57b3d8282e7adb
+      name: Uptime
+      type: DEPENDENT
+      key: odoo.uptime
+      units: uptime
+      description: Time since the main Odoo process started.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.process.uptime
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: process
+      triggers:
+      - uuid: 27d89db648974677a29492e5128a8186
+        expression: last(/Odoo by HTTP/odoo.uptime)<10m
+        name: 'Odoo: Service was restarted'
+        opdata: 'Uptime: {ITEM.LASTVALUE1}'
+        priority: INFO
+        description: The main process started less than 10 minutes ago.
+        manual_close: 'YES'
+        tags:
+        - tag: scope
+          value: notice
+    - uuid: 66fc73cce9d6482b8037284334d2b0cf
+      name: 'HTTP workers: running'
+      type: DEPENDENT
+      key: odoo.workers.running
+      description: 0 is normal in threaded mode (workers = 0).
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.process.workers_running
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: process
+    - uuid: 697fafad8b084ac78c4f9d072574d342
+      name: 'HTTP workers: configured'
+      type: DEPENDENT
+      key: odoo.workers.configured
+      description: The workers value in odoo.conf.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.process.workers_configured
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1h
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: process
+    - uuid: 13f4cb2f2b934f3d991a2dcd5c0e2ad5
+      name: 'Memory: all Odoo processes'
+      type: DEPENDENT
+      key: odoo.memory.total
+      units: B
+      description: Resident memory of the main process and its workers. Memory shared between workers is counted once per worker.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.process.rss_total
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: process
+    - uuid: 19f86aa090a94b63825ed0dc7a024722
+      name: 'Memory: largest process'
+      type: DEPENDENT
+      key: odoo.memory.max
+      units: B
+      description: Resident memory of the largest Odoo process.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.process.rss_max
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: process
+    - uuid: e583437d205d4eee9acfc6fd88dcde38
+      name: Requests waiting for a free worker
+      type: DEPENDENT
+      key: odoo.http.queue
+      description: Connections waiting on http_port. Anything that stays above 0 means that users are waiting. Linux only.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.process.accept_queue
+        error_handler: CUSTOM_VALUE
+        error_handler_params: '0'
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: performance
+      triggers:
+      - uuid: 23128b7073ce4333b07f2cecfe506d55
+        expression: avg(/Odoo by HTTP/odoo.http.queue,5m)>{$ODOO.QUEUE.MAX}
+        name: 'Odoo: Requests are waiting for a free worker'
+        opdata: 'Waiting: {ITEM.LASTVALUE1}'
+        priority: AVERAGE
+        description: All HTTP workers are busy. Look at the slowest and the longest running request first, then at the number of workers.
+        dependencies:
+        - name: 'Odoo: Web interface is down'
+          expression: count(/Odoo by HTTP/odoo.web.health,#3,"ne","200")=3
+        tags:
+        - tag: scope
+          value: performance
+    - uuid: b3e0eeb8b5224cf1a1171c8c450c067a
+      name: Requests running now
+      type: DEPENDENT
+      key: odoo.http.running
+      description: Requests that Odoo is working on at this moment.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.http.running
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: performance
+    - uuid: e75ba0905b8f4ecf8507bdcd8f118294
+      name: Longest running request
+      type: DEPENDENT
+      key: odoo.http.longest
+      value_type: FLOAT
+      units: s
+      description: Age of the oldest request that has not finished yet.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.http.longest
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: performance
+      triggers:
+      - uuid: 13cd63c875da4059bc0c7afce4b0de30
+        expression: last(/Odoo by HTTP/odoo.http.longest)>{$ODOO.REQUEST.TIME.MAX}
+        name: 'Odoo: A request is running for a long time'
+        event_name: 'Odoo: A request is running for a long time: {?last(/{HOST.HOST}/odoo.http.longest.path)}'
+        opdata: Running for {ITEM.LASTVALUE1}
+        priority: WARNING
+        description: Odoo kills the worker when limit_time_real is reached, and the user loses the work.
+        tags:
+        - tag: scope
+          value: performance
+    - uuid: 53cf14fa44e7431d8b91dd8837bb8fd4
+      name: 'Longest running request: path'
+      type: DEPENDENT
+      key: odoo.http.longest.path
+      value_type: CHAR
+      trends: '0'
+      description: Address of that request.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.http.longest_path
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1h
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: performance
+    - uuid: c60af3a1cbed45479a566dccd165c715
+      name: 'Response time: average'
+      type: DEPENDENT
+      key: odoo.http.time.avg
+      value_type: FLOAT
+      units: s
+      description: Last 5 minutes.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.http.avg
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: performance
+    - uuid: 3245ac67cc1b4df99795c5035d8c56e2
+      name: 'Response time: median'
+      type: DEPENDENT
+      key: odoo.http.time.p50
+      value_type: FLOAT
+      units: s
+      description: Half of the requests are faster than this. Last 5 minutes.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.http.p50
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: performance
+    - uuid: 5c108770e9974d17b33adf92fb0a2d85
+      name: 'Response time: 95th percentile'
+      type: DEPENDENT
+      key: odoo.http.time.p95
+      value_type: FLOAT
+      units: s
+      description: 95 % of the requests are faster than this. Last 5 minutes.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.http.p95
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: performance
+      triggers:
+      - uuid: 4fa55f3a227848c09176d68c9a616f34
+        expression: min(/Odoo by HTTP/odoo.http.time.p95,10m)>{$ODOO.TIME.P95.MAX}
+        name: 'Odoo: Response time is high'
+        event_name: 'Odoo: Response time is high: {?last(/{HOST.HOST}/odoo.http.slowest)}'
+        opdata: 'p95: {ITEM.LASTVALUE1}'
+        priority: WARNING
+        description: For 10 minutes, at least 5 % of requests took longer than the limit.
+        dependencies:
+        - name: 'Odoo: Requests are waiting for a free worker'
+          expression: avg(/Odoo by HTTP/odoo.http.queue,5m)>{$ODOO.QUEUE.MAX}
+        tags:
+        - tag: scope
+          value: performance
+    - uuid: 57b20b3003214a30a5e4ada183155743
+      name: 'Response time: slowest request'
+      type: DEPENDENT
+      key: odoo.http.time.max
+      value_type: FLOAT
+      units: s
+      description: Last 5 minutes.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.http.max
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: performance
+    - uuid: 6b55302a9c344dc2978e1ab5e6642e9d
+      name: 'Slowest request: path'
+      type: DEPENDENT
+      key: odoo.http.slowest
+      value_type: CHAR
+      trends: '0'
+      description: Duration and address. For Odoo screens the address ends with the model and method. Last 5 minutes.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.http.slowest
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1h
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: performance
+    - uuid: ce2e833202d44646ba895e742407e123
+      name: 'Response time: share spent in SQL'
+      type: DEPENDENT
+      key: odoo.http.sql_share
+      value_type: FLOAT
+      units: '%'
+      description: 'High: look at PostgreSQL and queries. Low: look at Python code, reports and external calls. Last 5 minutes.'
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.http.sql_share
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: performance
+    - uuid: 48cb5d8dc5854101a4d80c91c5b2f0b5
+      name: 'HTTP workers: time busy'
+      type: DEPENDENT
+      key: odoo.workers.busy
+      value_type: FLOAT
+      units: '%'
+      description: Request time divided by the time available from all HTTP workers. Always 0 in threaded mode (workers = 0). Last 5 minutes.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.http.workers_busy
+        error_handler: CUSTOM_VALUE
+        error_handler_params: '0'
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: performance
+      triggers:
+      - uuid: 8324f3ef78ad4dea9e7ccb3ec41cb464
+        expression: min(/Odoo by HTTP/odoo.workers.busy,10m)>{$ODOO.WORKERS.BUSY.MAX}
+        name: 'Odoo: HTTP workers are almost fully used'
+        opdata: 'Busy: {ITEM.LASTVALUE1}'
+        priority: WARNING
+        description: Little capacity is left. Users will start to wait soon.
+        dependencies:
+        - name: 'Odoo: Requests are waiting for a free worker'
+          expression: avg(/Odoo by HTTP/odoo.http.queue,5m)>{$ODOO.QUEUE.MAX}
+        tags:
+        - tag: scope
+          value: capacity
+    - uuid: f97021869e004d91a767c91c0c7ea769
+      name: Requests per minute
+      type: DEPENDENT
+      key: odoo.http.requests
+      description: Finished requests.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.http.counters.requests
+        error_handler: DISCARD_VALUE
+      - type: SIMPLE_CHANGE
+        parameters:
+        - ''
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: performance
+    - uuid: d89966798ddb442380654a2b83ed1490
+      name: Requests failed with a server error, per minute
+      type: DEPENDENT
+      key: odoo.http.server_error
+      description: Includes errors inside Odoo screens, which Odoo returns with HTTP status 200. Messages meant for the user are not counted.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.http.counters.server_error
+        error_handler: DISCARD_VALUE
+      - type: SIMPLE_CHANGE
+        parameters:
+        - ''
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: errors
+      triggers:
+      - uuid: 58a308226aef44689bd2420c715e0b49
+        expression: sum(/Odoo by HTTP/odoo.http.server_error,5m)>{$ODOO.SERVER.ERRORS.MAX}
+        name: 'Odoo: Many requests fail with a server error'
+        event_name: 'Odoo: Many requests fail with a server error: {?last(/{HOST.HOST}/odoo.http.last_server_error)}'
+        priority: AVERAGE
+        description: Users see an error message instead of their result.
+        dependencies:
+        - name: 'Odoo: Web interface is down'
+          expression: count(/Odoo by HTTP/odoo.web.health,#3,"ne","200")=3
+        tags:
+        - tag: scope
+          value: availability
+    - uuid: 02499c542e7e4adf839eacfe189ea970
+      name: Slow requests per minute
+      type: DEPENDENT
+      key: odoo.http.slow
+      description: Requests longer than 5 seconds.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.http.counters.slow_requests
+        error_handler: DISCARD_VALUE
+      - type: SIMPLE_CHANGE
+        parameters:
+        - ''
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: performance
+    - uuid: 1f72c83a607d40c4ae48a040a9a85408
+      name: Requests cut off by a killed worker, per minute
+      type: DEPENDENT
+      key: odoo.http.killed
+      description: 'The worker process died before the request finished: time limit, memory limit or a crash.'
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.http.counters.worker_killed
+        error_handler: DISCARD_VALUE
+      - type: SIMPLE_CHANGE
+        parameters:
+        - ''
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: errors
+      triggers:
+      - uuid: 9f50331ba76f4cc3ab1cce3b67fc8402
+        expression: sum(/Odoo by HTTP/odoo.http.killed,10m)>0
+        name: 'Odoo: A worker was killed during a request'
+        event_name: 'Odoo: A worker was killed during a request: {?last(/{HOST.HOST}/odoo.http.killed.path)}'
+        priority: WARNING
+        description: Time limit, memory limit or a crash. The user got an error and the work was rolled back.
+        tags:
+        - tag: scope
+          value: performance
+    - uuid: d517f6bb4e904427b2a864c1c07bca0c
+      name: Last request cut off by a killed worker
+      type: DEPENDENT
+      key: odoo.http.killed.path
+      value_type: CHAR
+      trends: '0'
+      description: Address of the request.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.http.last_killed
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1h
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: errors
+    - uuid: dd3bcc6ecd76433b95d0c77d04b8fc76
+      name: 'Log: errors per minute'
+      type: DEPENDENT
+      key: odoo.log.error
+      description: ERROR messages. Counted inside Odoo, the log file is not read.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.http.counters.error
+        error_handler: DISCARD_VALUE
+      - type: SIMPLE_CHANGE
+        parameters:
+        - ''
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: errors
+      triggers:
+      - uuid: 6221a795c4374983a52cada5b59a1ab0
+        expression: sum(/Odoo by HTTP/odoo.log.error,5m)>{$ODOO.ERRORS.MAX}
+        name: 'Odoo: Many errors in the log'
+        event_name: 'Odoo: Many errors in the log: {?last(/{HOST.HOST}/odoo.log.last_error)}'
+        priority: WARNING
+        description: More ERROR messages in 5 minutes than the limit allows.
+        dependencies:
+        - name: 'Odoo: Many requests fail with a server error'
+          expression: sum(/Odoo by HTTP/odoo.http.server_error,5m)>{$ODOO.SERVER.ERRORS.MAX}
+        tags:
+        - tag: scope
+          value: notice
+    - uuid: 1349b12cfc7f4d3ab02503b57201844a
+      name: 'Log: critical errors per minute'
+      type: DEPENDENT
+      key: odoo.log.critical
+      description: CRITICAL messages. Counted inside Odoo, the log file is not read.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.http.counters.critical
+        error_handler: DISCARD_VALUE
+      - type: SIMPLE_CHANGE
+        parameters:
+        - ''
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: errors
+      triggers:
+      - uuid: b7d960d4b9bc4a9483eb20d9dd7b46e0
+        expression: sum(/Odoo by HTTP/odoo.log.critical,10m)>0
+        name: 'Odoo: Critical error in the log'
+        event_name: 'Odoo: Critical error in the log: {?last(/{HOST.HOST}/odoo.log.last_critical)}'
+        priority: AVERAGE
+        description: Usually a module that cannot be loaded.
+        tags:
+        - tag: scope
+          value: availability
+    - uuid: 6445bc4f2892486da6ead87eef329ec2
+      name: 'Log: warnings per minute'
+      type: DEPENDENT
+      key: odoo.log.warning
+      description: WARNING messages. Counted inside Odoo, the log file is not read.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.http.counters.warning
+        error_handler: DISCARD_VALUE
+      - type: SIMPLE_CHANGE
+        parameters:
+        - ''
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: errors
+    - uuid: 5b3f13db33e64c32a77fb81b2d251e67
+      name: Connection pool full, per minute
+      type: DEPENDENT
+      key: odoo.log.pool_full
+      description: Odoo ran out of database connections (db_maxconn). Counted inside Odoo, the log file is not read.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.http.counters.pool_full
+        error_handler: DISCARD_VALUE
+      - type: SIMPLE_CHANGE
+        parameters:
+        - ''
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: errors
+      triggers:
+      - uuid: 85c81735e47a4110a5673511c89cdf3e
+        expression: sum(/Odoo by HTTP/odoo.log.pool_full,5m)>0
+        name: 'Odoo: Database connection pool is full'
+        priority: AVERAGE
+        description: Raise db_maxconn, and check that PostgreSQL max_connections covers every Odoo process.
+        tags:
+        - tag: scope
+          value: capacity
+    - uuid: 663a4346df4347189e1bbd078cb5fe50
+      name: Transactions retried per minute
+      type: DEPENDENT
+      key: odoo.log.db_retry
+      description: Two users or jobs changed the same record at the same time. Counted inside Odoo, the log file is not read.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.http.counters.db_retry
+        error_handler: DISCARD_VALUE
+      - type: SIMPLE_CHANGE
+        parameters:
+        - ''
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: performance
+    - uuid: 59f6f2a337f241ee8eda25defa5bb768
+      name: Failed logins per minute
+      type: DEPENDENT
+      key: odoo.log.login_failed
+      description: Wrong user name or password. Counted inside Odoo, the log file is not read.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.http.counters.login_failed
+        error_handler: DISCARD_VALUE
+      - type: SIMPLE_CHANGE
+        parameters:
+        - ''
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: security
+      triggers:
+      - uuid: 3a6cba107a6545c3bef6a21f11629ba6
+        expression: sum(/Odoo by HTTP/odoo.log.login_failed,5m)>{$ODOO.LOGIN.FAILED.MAX}
+        name: 'Odoo: Many failed logins'
+        priority: WARNING
+        description: Possible password guessing. The Odoo log shows the login and IP address of each attempt.
+        tags:
+        - tag: scope
+          value: security
+    - uuid: 1e94a5e02ef042aea0a6859726a4b049
+      name: Scheduled job failures per minute
+      type: DEPENDENT
+      key: odoo.log.cron_failed
+      description: Jobs that raised an error or timed out. Counted inside Odoo, the log file is not read.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.http.counters.cron_failed
+        error_handler: DISCARD_VALUE
+      - type: SIMPLE_CHANGE
+        parameters:
+        - ''
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: jobs
+    - uuid: 40bf329b05ba44038a5cf29f5fcc5b04
+      name: 'Log: last critical error'
+      type: DEPENDENT
+      key: odoo.log.last_critical
+      value_type: TEXT
+      trends: '0'
+      description: Cause, logger and time of the most recent CRITICAL message.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.http.last_critical
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1h
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: errors
+    - uuid: 3c596722b12747c5b8d342a57cd97ba2
+      name: Last server error
+      type: DEPENDENT
+      key: odoo.http.last_server_error
+      value_type: TEXT
+      trends: '0'
+      description: Cause and address of the most recent request that failed with a server error.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.http.last_server_error
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1h
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: errors
+    - uuid: 531b49a8cb134deb8e2c77b5042d0468
+      name: 'Scheduled jobs: last failure'
+      type: DEPENDENT
+      key: odoo.log.last_cron_error
+      value_type: TEXT
+      trends: '0'
+      description: Name and time of the last job that failed.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.http.last_cron_error
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1h
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: jobs
+    - uuid: 1b081435e29b4548b7c52076b31f4af9
+      name: 'Log: last error'
+      type: DEPENDENT
+      key: odoo.log.last_error
+      value_type: TEXT
+      trends: '0'
+      description: Cause, logger and time of the most recent ERROR or CRITICAL message.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.http.last_error
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1h
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: errors
+    - uuid: dd7be7dc67b243df81bd44040f7ffc1a
+      name: 'Scheduled jobs: active'
+      type: DEPENDENT
+      key: odoo.cron.active
+      description: Active scheduled actions.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.cron.active
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: jobs
+    - uuid: fdde02e8b3d041c1a12945b3d184cf71
+      name: 'Scheduled jobs: overdue'
+      type: DEPENDENT
+      key: odoo.cron.overdue
+      description: Active jobs whose next run is in the past. A job that is running right now also counts.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.cron.overdue
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: jobs
+    - uuid: f2665b52eb5c4d00bda0355bb8bb0ac1
+      name: 'Scheduled jobs: longest delay'
+      type: DEPENDENT
+      key: odoo.cron.overdue.max
+      units: s
+      description: Delay of the most delayed job.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.cron.overdue_max
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: jobs
+      triggers:
+      - uuid: f31504095b1a459da4a7f74597c5e0f7
+        expression: min(/Odoo by HTTP/odoo.cron.overdue.max,5m)>{$ODOO.CRON.DELAY.MAX}
+        name: 'Odoo: Scheduled jobs are not running on time'
+        event_name: 'Odoo: Scheduled jobs are not running on time: {?last(/{HOST.HOST}/odoo.cron.overdue.name)}'
+        opdata: Late by {ITEM.LASTVALUE1}
+        priority: AVERAGE
+        description: A job is late by more than the limit. One long job can block the others when max_cron_threads is 1.
+        dependencies:
+        - name: 'Odoo: Module installation or upgrade is stuck'
+          expression: min(/Odoo by HTTP/odoo.modules.pending,30m)>0
+        - name: 'Odoo: Web interface is down'
+          expression: count(/Odoo by HTTP/odoo.web.health,#3,"ne","200")=3
+        tags:
+        - tag: scope
+          value: performance
+    - uuid: 7cc589c92c744e8fa51b0140b2df3b8b
+      name: 'Scheduled jobs: most delayed job'
+      type: DEPENDENT
+      key: odoo.cron.overdue.name
+      value_type: CHAR
+      trends: '0'
+      description: Name of that job.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.cron.overdue_name
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1h
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: jobs
+    - uuid: c3b48e34f22b4f3d906aa5096dc02c4f
+      name: 'Scheduled jobs: failing'
+      type: DEPENDENT
+      key: odoo.cron.failing
+      description: Jobs whose last run failed. Always 0 on Odoo 17, which does not store failures.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.cron.failing
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: jobs
+    - uuid: baaf921f87b744a097c8f4221f594a00
+      name: 'Scheduled jobs: Odoo stores failures'
+      type: DEPENDENT
+      key: odoo.cron.stores_failures
+      description: 1 on Odoo 18 and later. Selects how job failures are alerted.
+      valuemap:
+        name: Yes or no
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.cron.stores_failures
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1h
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: jobs
+    - uuid: d6399af47c604b139dd10a24777bac11
+      name: 'Email: waiting to be sent'
+      type: DEPENDENT
+      key: odoo.mail.outgoing
+      description: Emails scheduled for later are not counted.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.mail.outgoing
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: mail
+    - uuid: d89b6361a0e0468da97a67fa6c51e65b
+      name: 'Email: age of the oldest waiting email'
+      type: DEPENDENT
+      key: odoo.mail.oldest
+      units: s
+      description: Time since the email should have been sent.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.mail.oldest
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: mail
+      triggers:
+      - uuid: c41809a48a9e49f6ab0a57634f3939b3
+        expression: min(/Odoo by HTTP/odoo.mail.oldest,5m)>{$ODOO.MAIL.AGE.MAX}
+        name: 'Odoo: Outgoing email is stuck'
+        opdata: 'Oldest: {ITEM.LASTVALUE1}'
+        priority: AVERAGE
+        description: 'Check the job "Mail: Email Queue Manager" and the outgoing mail server.'
+        dependencies:
+        - name: 'Odoo: Module installation or upgrade is stuck'
+          expression: min(/Odoo by HTTP/odoo.modules.pending,30m)>0
+        - name: 'Odoo: Web interface is down'
+          expression: count(/Odoo by HTTP/odoo.web.health,#3,"ne","200")=3
+        tags:
+        - tag: scope
+          value: performance
+    - uuid: f8f2cdf11269424589450c0f08153d67
+      name: 'Email: failed, total'
+      type: DEPENDENT
+      key: odoo.mail.failed
+      description: Stays until someone retries or deletes them in Settings > Technical > Email > Emails.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.mail.failed
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: mail
+    - uuid: cba84570c8c24f7f8e411e7c42a95174
+      name: 'Email: failed in the last 24 hours'
+      type: DEPENDENT
+      key: odoo.mail.failed_24h
+      description: Emails with delivery failed.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.mail.failed_24h
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: mail
+      triggers:
+      - uuid: 738ce08960da497dadf48a02f6c8b685
+        expression: last(/Odoo by HTTP/odoo.mail.failed_24h)>{$ODOO.MAIL.FAILED.MAX}
+        name: 'Odoo: Emails are failing'
+        opdata: 'Failed: {ITEM.LASTVALUE1}'
+        priority: WARNING
+        description: Customers may be missing quotations or invoices. The reason is shown on each email in Settings > Technical > Email > Emails.
+        tags:
+        - tag: scope
+          value: notice
+    - uuid: 901071c5296b43888acfe99392e43920
+      name: 'Users: active internal accounts'
+      type: DEPENDENT
+      key: odoo.users.internal
+      description: Portal users are not included.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.users.internal
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1h
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: users
+    - uuid: 47077c1957d64adc9551257858b79fcf
+      name: 'Users: active in the last 10 minutes'
+      type: DEPENDENT
+      key: odoo.users.online
+      description: Needs a working websocket.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.users.online
+        error_handler: CUSTOM_VALUE
+        error_handler_params: '0'
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: users
+    - uuid: 0694181595174ce6a6aabbf346dc1f1d
+      name: 'Users: logged in during the last 24 hours'
+      type: DEPENDENT
+      key: odoo.users.day
+      description: Users with a session older than 24 hours are not included.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.users.day
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: users
+    - uuid: 5497fda52d9b4823bddb4617bf078cc9
+      name: 'Modules: waiting for install, upgrade or removal'
+      type: DEPENDENT
+      key: odoo.modules.pending
+      description: While this is above 0, Odoo does not run any scheduled job.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.modules.pending
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: jobs
+      triggers:
+      - uuid: 3e54065004604643b2290b7b63266820
+        expression: min(/Odoo by HTTP/odoo.modules.pending,30m)>0
+        name: 'Odoo: Module installation or upgrade is stuck'
+        event_name: 'Odoo: Module installation or upgrade is stuck: {?last(/{HOST.HOST}/odoo.modules.pending.names)}'
+        priority: AVERAGE
+        description: Odoo skips every scheduled job in this database until the operation is finished or canceled.
+        tags:
+        - tag: scope
+          value: availability
+    - uuid: d044803eb129445b86d06c870a736244
+      name: 'Modules: names of waiting modules'
+      type: DEPENDENT
+      key: odoo.modules.pending.names
+      value_type: TEXT
+      trends: '0'
+      description: Technical names.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.modules.pending_names
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1h
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: jobs
+    - uuid: a3882b55c2594c3ea202d0b188bff995
+      name: 'Add-on: time to collect metrics'
+      type: DEPENDENT
+      key: odoo.collector.duration
+      value_type: FLOAT
+      units: s
+      description: Also used to notice that no data arrives.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.duration
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: collector
+      triggers:
+      - uuid: bb69436e9f674b6b9363116e5e8cd374
+        expression: nodata(/Odoo by HTTP/odoo.collector.duration,10m)=1
+        name: 'Odoo: No metrics from the add-on'
+        priority: AVERAGE
+        description: 'Look at the error of the item "Get Odoo metrics". 403: {$ODOO.TOKEN} is wrong. 404: the add-on is not installed, or {$ODOO.DB} is needed. Timeout: all workers are busy.'
+        dependencies:
+        - name: 'Odoo: Web interface is down'
+          expression: count(/Odoo by HTTP/odoo.web.health,#3,"ne","200")=3
+        tags:
+        - tag: scope
+          value: notice
+    - uuid: 6e8001c80bfb43138a575f81cce4ea9e
+      name: 'Add-on: sections that failed'
+      type: DEPENDENT
+      key: odoo.collector.errors
+      value_type: TEXT
+      trends: '0'
+      description: Empty when everything works.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.errors
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1h
+      master_item:
+        key: odoo.metrics
+      tags:
+      - tag: component
+        value: collector
+      triggers:
+      - uuid: 9b6fcd7f9e6c486d855075622d5967d1
+        expression: length(last(/Odoo by HTTP/odoo.collector.errors))>0
+        name: 'Odoo: Some metrics are missing'
+        event_name: 'Odoo: Some metrics are missing: {?last(/{HOST.HOST}/odoo.collector.errors)}'
+        priority: WARNING
+        description: A section of the add-on failed. The other metrics still work.
+        tags:
+        - tag: scope
+          value: notice
+    discovery_rules:
+    - uuid: 2b5ff334234f479b8471299921987cb9
+      name: Scheduled jobs
+      type: DEPENDENT
+      key: odoo.job.discovery
+      filter:
+        evaltype: AND
+        conditions:
+        - macro: '{#NAME}'
+          value: '{$ODOO.CRON.MATCHES}'
+        - macro: '{#NAME}'
+          value: '{$ODOO.CRON.NOT_MATCHES}'
+          operator: NOT_MATCHES_REGEX
+      lifetime: 7d
+      enabled_lifetime_type: DISABLE_NEVER
+      description: Finds every scheduled job (ir.cron). Limit it with {$ODOO.CRON.MATCHES} and {$ODOO.CRON.NOT_MATCHES}.
+      item_prototypes:
+      - uuid: 4447793124794a86a778deaa9ae8e856
+        name: 'Job [{#NAME}]: failures in a row'
+        type: DEPENDENT
+        key: odoo.job.failures[{#ID}]
+        description: Counted by Odoo 18 and later. Resets after a successful run.
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.cron.jobs[?(@.id=={#ID})].failures.first()
+          error_handler: DISCARD_VALUE
+        - type: DISCARD_UNCHANGED_HEARTBEAT
+          parameters:
+          - 10m
+        master_item:
+          key: odoo.metrics
+        tags:
+        - tag: component
+          value: jobs
+        trigger_prototypes:
+        - uuid: 447c77532cc7460bba313ba75d0f899e
+          expression: last(/Odoo by HTTP/odoo.job.failures[{#ID}])>={$ODOO.CRON.FAILURES.MAX}
+          name: 'Odoo: Job [{#NAME}] keeps failing'
+          opdata: 'Failures in a row: {ITEM.LASTVALUE1}'
+          priority: WARNING
+          description: Odoo switches a job off after it has failed at least 5 times over more than 7 days. Search the Odoo log for the job name to see the error.
+          tags:
+          - tag: scope
+            value: notice
+      - uuid: 6dadb3f4450e4d97bb7b9216fbd583b7
+        name: 'Job [{#NAME}]: active'
+        type: DEPENDENT
+        key: odoo.job.active[{#ID}]
+        description: 0 when the job is switched off.
+        valuemap:
+          name: Yes or no
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.cron.jobs[?(@.id=={#ID})].active.first()
+          error_handler: DISCARD_VALUE
+        - type: DISCARD_UNCHANGED_HEARTBEAT
+          parameters:
+          - 10m
+        master_item:
+          key: odoo.metrics
+        tags:
+        - tag: component
+          value: jobs
+        trigger_prototypes:
+        - uuid: fd8099c8cba1477d93594de27a5ef498
+          expression: last(/Odoo by HTTP/odoo.job.active[{#ID}])=0 and max(/Odoo by HTTP/odoo.job.active[{#ID}],1d)=1
+          name: 'Odoo: Job [{#NAME}] was switched off'
+          priority: WARNING
+          description: Someone switched it off, or Odoo did after repeated failures. Closes by itself after a day.
+          manual_close: 'YES'
+          tags:
+          - tag: scope
+            value: notice
+      master_item:
+        key: odoo.metrics
+      lld_macro_paths:
+      - lld_macro: '{#ID}'
+        path: $.id
+      - lld_macro: '{#NAME}'
+        path: $.name
+      preprocessing:
+      - type: JAVASCRIPT
+        parameters:
+        - |-
+          var cron = JSON.parse(value).cron;
+          if (!cron) { throw 'no data'; }
+          return JSON.stringify(cron.jobs.map(function (j) { return {id: j.id, name: j.name}; }));
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1h
+    - uuid: ed73c25a970d4320b7dc1a9a7392874a
+      name: Job queue (OCA queue_job)
+      type: DEPENDENT
+      key: odoo.queue.discovery
+      lifetime: 7d
+      enabled_lifetime_type: DISABLE_NEVER
+      description: Creates items only when the queue_job module is installed.
+      item_prototypes:
+      - uuid: 5c4a1da00836424b8fc8ba6b7d8860c3
+        name: 'Job queue: waiting'
+        type: DEPENDENT
+        key: odoo.queue.waiting[{#Q}]
+        description: From the OCA queue_job module.
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.queue[0].waiting
+          error_handler: DISCARD_VALUE
+        master_item:
+          key: odoo.metrics
+        tags:
+        - tag: component
+          value: jobs
+      - uuid: 548c82ac76b84d089224415db057d79f
+        name: 'Job queue: running'
+        type: DEPENDENT
+        key: odoo.queue.started[{#Q}]
+        description: From the OCA queue_job module.
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.queue[0].started
+          error_handler: DISCARD_VALUE
+        master_item:
+          key: odoo.metrics
+        tags:
+        - tag: component
+          value: jobs
+      - uuid: f5a4a133d35944039fd51167eaa716a7
+        name: 'Job queue: failed'
+        type: DEPENDENT
+        key: odoo.queue.failed[{#Q}]
+        description: From the OCA queue_job module.
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.queue[0].failed
+          error_handler: DISCARD_VALUE
+        master_item:
+          key: odoo.metrics
+        tags:
+        - tag: component
+          value: jobs
+        trigger_prototypes:
+        - uuid: 1cd1c06ffac346ae94d55d87da27529f
+          expression: last(/Odoo by HTTP/odoo.queue.failed[{#Q}])>{$ODOO.QUEUEJOB.FAILED.MAX}
+          name: 'Odoo: Queue jobs have failed'
+          opdata: 'Failed: {ITEM.LASTVALUE1}'
+          priority: WARNING
+          description: Open Job Queue > Jobs in Odoo, filter by Failed, and requeue or fix them.
+          tags:
+          - tag: scope
+            value: notice
+      - uuid: 437ffb6d8f1d421db1717a7acbddddd6
+        name: 'Job queue: age of the oldest waiting job'
+        type: DEPENDENT
+        key: odoo.queue.oldest[{#Q}]
+        units: s
+        description: From the OCA queue_job module.
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.queue[0].oldest
+          error_handler: DISCARD_VALUE
+        master_item:
+          key: odoo.metrics
+        tags:
+        - tag: component
+          value: jobs
+        trigger_prototypes:
+        - uuid: 3379619319884c9cbaaf376b7d518214
+          expression: min(/Odoo by HTTP/odoo.queue.oldest[{#Q}],5m)>{$ODOO.QUEUEJOB.AGE.MAX}
+          name: 'Odoo: Job queue is not moving'
+          opdata: 'Oldest: {ITEM.LASTVALUE1}'
+          priority: AVERAGE
+          description: The job runner may be stopped. Check that queue_job is in server_wide_modules.
+          dependencies:
+          - name: 'Odoo: Web interface is down'
+            expression: count(/Odoo by HTTP/odoo.web.health,#3,"ne","200")=3
+          tags:
+          - tag: scope
+            value: performance
+      master_item:
+        key: odoo.metrics
+      lld_macro_paths:
+      - lld_macro: '{#Q}'
+        path: $.name
+      preprocessing:
+      - type: JAVASCRIPT
+        parameters:
+        - |-
+          var db = JSON.parse(value);
+          if (!db.queue) { throw 'no data'; }
+          return JSON.stringify(db.queue.length ? [{name: 'default'}] : []);
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1h
+    - uuid: 4923539cc80f43709dac6b1292be4ad5
+      name: Enterprise subscription
+      type: DEPENDENT
+      key: odoo.subscription.discovery
+      lifetime: 7d
+      enabled_lifetime_type: DISABLE_NEVER
+      description: Creates the item only when the database has an Enterprise expiration date.
+      item_prototypes:
+      - uuid: fedb24f654894e959d2dcc4b311827ef
+        name: 'Enterprise subscription: days left'
+        type: DEPENDENT
+        key: odoo.subscription.days[{#S}]
+        description: From database.expiration_date.
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.subscription[0].days
+          error_handler: DISCARD_VALUE
+        - type: DISCARD_UNCHANGED_HEARTBEAT
+          parameters:
+          - 1h
+        master_item:
+          key: odoo.metrics
+        tags:
+        - tag: component
+          value: users
+        trigger_prototypes:
+        - uuid: a137d080c4ea4561a95d5b4680e28627
+          expression: last(/Odoo by HTTP/odoo.subscription.days[{#S}])<{$ODOO.SUBSCRIPTION.HIGH}
+          name: 'Odoo: Enterprise subscription is about to expire'
+          opdata: 'Days left: {ITEM.LASTVALUE1}'
+          priority: HIGH
+          description: Odoo blocks the backend for all users after the expiration date.
+          tags:
+          - tag: scope
+            value: notice
+        - uuid: 92ba88777c7d460fb727690a03c8e29f
+          expression: last(/Odoo by HTTP/odoo.subscription.days[{#S}])<{$ODOO.SUBSCRIPTION.WARN}
+          name: 'Odoo: Enterprise subscription expires soon'
+          opdata: 'Days left: {ITEM.LASTVALUE1}'
+          priority: WARNING
+          description: Renew the subscription, or check that Odoo can reach services.odoo.com to update the date.
+          dependencies:
+          - name: 'Odoo: Enterprise subscription is about to expire'
+            expression: last(/Odoo by HTTP/odoo.subscription.days[{#S}])<{$ODOO.SUBSCRIPTION.HIGH}
+          tags:
+          - tag: scope
+            value: notice
+      master_item:
+        key: odoo.metrics
+      lld_macro_paths:
+      - lld_macro: '{#S}'
+        path: $.name
+      preprocessing:
+      - type: JAVASCRIPT
+        parameters:
+        - |-
+          var db = JSON.parse(value);
+          if (!db.subscription) { throw 'no data'; }
+          return JSON.stringify(db.subscription.length ? [{name: 'default'}] : []);
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1h
+    httptests:
+    - uuid: 3a3067a4bb92449cb84eed2d59a35d2c
+      name: Odoo login page
+      attempts: '2'
+      agent: Zabbix
+      steps:
+      - name: Login page
+        url: '{$ODOO.URL}{$ODOO.LOGIN.PATH}'
+        follow_redirects: 'YES'
+        timeout: '{$ODOO.LOGIN.TIMEOUT}'
+        required: name="login"
+        status_codes: '200'
+      tags:
+      - tag: component
+        value: web
+    tags:
+    - tag: class
+      value: application
+    - tag: target
+      value: odoo
+    macros:
+    - macro: '{$ODOO.CRON.DELAY.MAX}'
+      value: 30m
+      description: Longest accepted delay of a scheduled job.
+    - macro: '{$ODOO.CRON.FAILURES.MAX}'
+      value: '3'
+      description: Failures of a scheduled job before an alert.
+    - macro: '{$ODOO.CRON.MATCHES}'
+      value: .*
+      description: Scheduled jobs to monitor one by one (regular expression).
+    - macro: '{$ODOO.CRON.NOT_MATCHES}'
+      value: ^$
+      description: Scheduled jobs to leave out (regular expression).
+    - macro: '{$ODOO.DB}'
+      value: ''
+      description: Database name. Only needed when several databases share the same address.
+    - macro: '{$ODOO.ERRORS.MAX}'
+      value: '10'
+      description: ERROR lines in 5 minutes.
+    - macro: '{$ODOO.HEALTH.PATH}'
+      value: /web/health
+      description: Health address of Odoo.
+    - macro: '{$ODOO.LOGIN.FAILED.MAX}'
+      value: '20'
+      description: Failed logins in 5 minutes.
+    - macro: '{$ODOO.LOGIN.PATH}'
+      value: /web/login
+      description: Use /web/login?db=NAME when several databases share the same address.
+    - macro: '{$ODOO.LOGIN.TIME.MAX}'
+      value: '3'
+      description: Login page load time, in seconds.
+    - macro: '{$ODOO.LOGIN.TIMEOUT}'
+      value: 15s
+      description: Timeout for the login page.
+    - macro: '{$ODOO.MAIL.AGE.MAX}'
+      value: 2h
+      description: Longest accepted wait of an outgoing email. Odoo sends the queue every hour by default.
+    - macro: '{$ODOO.MAIL.FAILED.MAX}'
+      value: '10'
+      description: Failed emails in 24 hours.
+    - macro: '{$ODOO.QUEUE.MAX}'
+      value: '2'
+      description: Requests waiting for a worker, average over 5 minutes.
+    - macro: '{$ODOO.QUEUEJOB.AGE.MAX}'
+      value: 1h
+      description: Longest accepted wait in the OCA job queue.
+    - macro: '{$ODOO.QUEUEJOB.FAILED.MAX}'
+      value: '0'
+      description: Failed jobs in the OCA job queue.
+    - macro: '{$ODOO.REQUEST.TIME.MAX}'
+      value: '60'
+      description: Longest accepted running request, in seconds.
+    - macro: '{$ODOO.SERVER.ERRORS.MAX}'
+      value: '10'
+      description: Requests failed with a server error in 5 minutes.
+    - macro: '{$ODOO.SUBSCRIPTION.HIGH}'
+      value: '7'
+      description: Days before Enterprise expiration, high.
+    - macro: '{$ODOO.SUBSCRIPTION.WARN}'
+      value: '30'
+      description: Days before Enterprise expiration, warning.
+    - macro: '{$ODOO.TIME.P95.MAX}'
+      value: '3'
+      description: 95th percentile of response time, in seconds.
+    - macro: '{$ODOO.TOKEN}'
+      type: SECRET_TEXT
+      description: 'From Odoo: Settings > Zabbix Monitor > Access token.'
+    - macro: '{$ODOO.URL}'
+      value: https://odoo.example.com
+      description: Address of Odoo, with http:// or https:// and the port if needed. No slash at the end.
+    - macro: '{$ODOO.WEBSOCKET.CHECK}'
+      value: '1'
+      description: 0 turns the websocket alert off.
+    - macro: '{$ODOO.WORKERS.BUSY.MAX}'
+      value: '80'
+      description: HTTP worker time in use, in percent.
+    dashboards:
+    - uuid: 2dbab5d4453746e58ebc8f7c0ebe643b
+      name: Odoo
+      auto_start: 'NO'
+      pages:
+      - name: Overview
+        widgets:
+        - type: item
+          name: Web interface
+          width: '9'
+          height: '3'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Odoo by HTTP
+              key: odoo.web.health
+          - type: INTEGER
+            name: show.0
+            value: '2'
+          - type: INTEGER
+            name: decimal_places
+            value: '0'
+          - type: INTEGER
+            name: value_size
+            value: '17'
+          - type: STRING
+            name: thresholds.0.color
+            value: C8323C
+          - type: STRING
+            name: thresholds.0.threshold
+            value: '0'
+          - type: STRING
+            name: thresholds.1.color
+            value: 2E9E6B
+          - type: STRING
+            name: thresholds.1.threshold
+            value: '200'
+          - type: STRING
+            name: thresholds.2.color
+            value: C8323C
+          - type: STRING
+            name: thresholds.2.threshold
+            value: '201'
+        - type: item
+          name: Users active now
+          x: '9'
+          width: '9'
+          height: '3'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Odoo by HTTP
+              key: odoo.users.online
+          - type: INTEGER
+            name: show.0
+            value: '2'
+          - type: INTEGER
+            name: decimal_places
+            value: '0'
+        - type: item
+          name: Requests / min
+          x: '18'
+          width: '9'
+          height: '3'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Odoo by HTTP
+              key: odoo.http.requests
+          - type: INTEGER
+            name: show.0
+            value: '2'
+          - type: INTEGER
+            name: decimal_places
+            value: '0'
+        - type: item
+          name: p95 response
+          x: '27'
+          width: '9'
+          height: '3'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Odoo by HTTP
+              key: odoo.http.time.p95
+          - type: INTEGER
+            name: show.0
+            value: '2'
+          - type: INTEGER
+            name: decimal_places
+            value: '1'
+          - type: INTEGER
+            name: value_size
+            value: '26'
+          - type: INTEGER
+            name: units_size
+            value: '16'
+          - type: INTEGER
+            name: decimal_size
+            value: '18'
+          - type: STRING
+            name: thresholds.0.color
+            value: 2E9E6B
+          - type: STRING
+            name: thresholds.0.threshold
+            value: '0'
+          - type: STRING
+            name: thresholds.1.color
+            value: E08A1E
+          - type: STRING
+            name: thresholds.1.threshold
+            value: '1.5'
+          - type: STRING
+            name: thresholds.2.color
+            value: C8323C
+          - type: STRING
+            name: thresholds.2.threshold
+            value: '3'
+        - type: item
+          name: Workers busy
+          x: '36'
+          width: '9'
+          height: '3'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Odoo by HTTP
+              key: odoo.workers.busy
+          - type: INTEGER
+            name: show.0
+            value: '2'
+          - type: INTEGER
+            name: decimal_places
+            value: '0'
+          - type: STRING
+            name: thresholds.0.color
+            value: 2E9E6B
+          - type: STRING
+            name: thresholds.0.threshold
+            value: '0'
+          - type: STRING
+            name: thresholds.1.color
+            value: E08A1E
+          - type: STRING
+            name: thresholds.1.threshold
+            value: '60'
+          - type: STRING
+            name: thresholds.2.color
+            value: C8323C
+          - type: STRING
+            name: thresholds.2.threshold
+            value: '80'
+        - type: item
+          name: Requests waiting
+          x: '45'
+          width: '9'
+          height: '3'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Odoo by HTTP
+              key: odoo.http.queue
+          - type: INTEGER
+            name: show.0
+            value: '2'
+          - type: INTEGER
+            name: decimal_places
+            value: '0'
+          - type: STRING
+            name: thresholds.0.color
+            value: 2E9E6B
+          - type: STRING
+            name: thresholds.0.threshold
+            value: '0'
+          - type: STRING
+            name: thresholds.1.color
+            value: C8323C
+          - type: STRING
+            name: thresholds.1.threshold
+            value: '1'
+        - type: item
+          name: Errors / min
+          x: '54'
+          width: '9'
+          height: '3'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Odoo by HTTP
+              key: odoo.log.error
+          - type: INTEGER
+            name: show.0
+            value: '2'
+          - type: INTEGER
+            name: decimal_places
+            value: '0'
+          - type: STRING
+            name: thresholds.0.color
+            value: 2E9E6B
+          - type: STRING
+            name: thresholds.0.threshold
+            value: '0'
+          - type: STRING
+            name: thresholds.1.color
+            value: E08A1E
+          - type: STRING
+            name: thresholds.1.threshold
+            value: '1'
+          - type: STRING
+            name: thresholds.2.color
+            value: C8323C
+          - type: STRING
+            name: thresholds.2.threshold
+            value: '5'
+        - type: item
+          name: Uptime
+          x: '63'
+          width: '9'
+          height: '3'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Odoo by HTTP
+              key: odoo.uptime
+          - type: INTEGER
+            name: show.0
+            value: '2'
+          - type: INTEGER
+            name: value_size
+            value: '22'
+        - type: item
+          name: Job delay
+          y: '3'
+          width: '9'
+          height: '3'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Odoo by HTTP
+              key: odoo.cron.overdue.max
+          - type: INTEGER
+            name: show.0
+            value: '2'
+          - type: INTEGER
+            name: decimal_places
+            value: '0'
+          - type: INTEGER
+            name: value_size
+            value: '25'
+          - type: STRING
+            name: thresholds.0.color
+            value: 2E9E6B
+          - type: STRING
+            name: thresholds.0.threshold
+            value: '0'
+          - type: STRING
+            name: thresholds.1.color
+            value: E08A1E
+          - type: STRING
+            name: thresholds.1.threshold
+            value: '600'
+          - type: STRING
+            name: thresholds.2.color
+            value: C8323C
+          - type: STRING
+            name: thresholds.2.threshold
+            value: '1800'
+        - type: item
+          name: Jobs failing
+          x: '9'
+          y: '3'
+          width: '9'
+          height: '3'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Odoo by HTTP
+              key: odoo.cron.failing
+          - type: INTEGER
+            name: show.0
+            value: '2'
+          - type: INTEGER
+            name: decimal_places
+            value: '0'
+          - type: STRING
+            name: thresholds.0.color
+            value: 2E9E6B
+          - type: STRING
+            name: thresholds.0.threshold
+            value: '0'
+          - type: STRING
+            name: thresholds.1.color
+            value: C8323C
+          - type: STRING
+            name: thresholds.1.threshold
+            value: '1'
+        - type: item
+          name: Emails waiting
+          x: '18'
+          y: '3'
+          width: '9'
+          height: '3'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Odoo by HTTP
+              key: odoo.mail.outgoing
+          - type: INTEGER
+            name: show.0
+            value: '2'
+          - type: INTEGER
+            name: decimal_places
+            value: '0'
+        - type: item
+          name: Emails failed, 24 h
+          x: '27'
+          y: '3'
+          width: '9'
+          height: '3'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Odoo by HTTP
+              key: odoo.mail.failed_24h
+          - type: INTEGER
+            name: show.0
+            value: '2'
+          - type: INTEGER
+            name: decimal_places
+            value: '0'
+          - type: STRING
+            name: thresholds.0.color
+            value: 2E9E6B
+          - type: STRING
+            name: thresholds.0.threshold
+            value: '0'
+          - type: STRING
+            name: thresholds.1.color
+            value: E08A1E
+          - type: STRING
+            name: thresholds.1.threshold
+            value: '1'
+          - type: STRING
+            name: thresholds.2.color
+            value: C8323C
+          - type: STRING
+            name: thresholds.2.threshold
+            value: '10'
+        - type: item
+          name: Slowest request, last 5 minutes
+          x: '36'
+          y: '3'
+          width: '36'
+          height: '3'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Odoo by HTTP
+              key: odoo.http.slowest
+          - type: INTEGER
+            name: show.0
+            value: '2'
+          - type: INTEGER
+            name: value_size
+            value: '14'
+        - type: problems
+          name: Current problems
+          y: '6'
+          width: '72'
+          height: '5'
+          fields:
+          - type: STRING
+            name: reference
+            value: AAAAB
+          - type: INTEGER
+            name: show
+            value: '3'
+          - type: INTEGER
+            name: show_opdata
+            value: '1'
+        - type: svggraph
+          name: Response time
+          y: '11'
+          width: '36'
+          height: '5'
+          fields:
+          - type: INTEGER
+            name: ds.0.dataset_type
+            value: '0'
+          - type: ITEM
+            name: ds.0.itemids.0
+            value:
+              host: Odoo by HTTP
+              key: odoo.http.time.p50
+          - type: STRING
+            name: ds.0.color.0
+            value: 2F6FB2
+          - type: INTEGER
+            name: ds.0.fill
+            value: '1'
+          - type: INTEGER
+            name: ds.1.dataset_type
+            value: '0'
+          - type: ITEM
+            name: ds.1.itemids.0
+            value:
+              host: Odoo by HTTP
+              key: odoo.http.time.p95
+          - type: STRING
+            name: ds.1.color.0
+            value: E08A1E
+          - type: INTEGER
+            name: ds.1.fill
+            value: '1'
+          - type: STRING
+            name: lefty_min
+            value: '0'
+          - type: INTEGER
+            name: legend_statistic
+            value: '1'
+          - type: INTEGER
+            name: legend_lines_mode
+            value: '1'
+          - type: INTEGER
+            name: legend_lines
+            value: '4'
+          - type: STRING
+            name: reference
+            value: AAAAC
+        - type: svggraph
+          name: Requests and active users
+          x: '36'
+          y: '11'
+          width: '36'
+          height: '5'
+          fields:
+          - type: INTEGER
+            name: ds.0.dataset_type
+            value: '0'
+          - type: ITEM
+            name: ds.0.itemids.0
+            value:
+              host: Odoo by HTTP
+              key: odoo.http.requests
+          - type: STRING
+            name: ds.0.color.0
+            value: 2F6FB2
+          - type: INTEGER
+            name: ds.0.fill
+            value: '1'
+          - type: INTEGER
+            name: ds.1.dataset_type
+            value: '0'
+          - type: ITEM
+            name: ds.1.itemids.0
+            value:
+              host: Odoo by HTTP
+              key: odoo.users.online
+          - type: STRING
+            name: ds.1.color.0
+            value: E08A1E
+          - type: INTEGER
+            name: ds.1.fill
+            value: '1'
+          - type: INTEGER
+            name: ds.1.axisy
+            value: '1'
+          - type: STRING
+            name: lefty_min
+            value: '0'
+          - type: INTEGER
+            name: legend_statistic
+            value: '1'
+          - type: INTEGER
+            name: legend_lines_mode
+            value: '1'
+          - type: INTEGER
+            name: legend_lines
+            value: '4'
+          - type: STRING
+            name: reference
+            value: AAAAD
+          - type: STRING
+            name: righty_min
+            value: '0'
+      - name: Performance and errors
+        widgets:
+        - type: svggraph
+          name: 'HTTP workers: time busy'
+          width: '36'
+          height: '5'
+          fields:
+          - type: INTEGER
+            name: ds.0.dataset_type
+            value: '0'
+          - type: ITEM
+            name: ds.0.itemids.0
+            value:
+              host: Odoo by HTTP
+              key: odoo.workers.busy
+          - type: STRING
+            name: ds.0.color.0
+            value: 2F6FB2
+          - type: INTEGER
+            name: ds.0.fill
+            value: '1'
+          - type: STRING
+            name: lefty_min
+            value: '0'
+          - type: INTEGER
+            name: legend_statistic
+            value: '1'
+          - type: INTEGER
+            name: legend_lines_mode
+            value: '1'
+          - type: INTEGER
+            name: legend_lines
+            value: '4'
+          - type: STRING
+            name: reference
+            value: AAAAE
+        - type: svggraph
+          name: Requests waiting for a free worker
+          x: '36'
+          width: '36'
+          height: '5'
+          fields:
+          - type: INTEGER
+            name: ds.0.dataset_type
+            value: '0'
+          - type: ITEM
+            name: ds.0.itemids.0
+            value:
+              host: Odoo by HTTP
+              key: odoo.http.queue
+          - type: STRING
+            name: ds.0.color.0
+            value: 2F6FB2
+          - type: INTEGER
+            name: ds.0.fill
+            value: '1'
+          - type: STRING
+            name: lefty_min
+            value: '0'
+          - type: INTEGER
+            name: legend_statistic
+            value: '1'
+          - type: INTEGER
+            name: legend_lines_mode
+            value: '1'
+          - type: INTEGER
+            name: legend_lines
+            value: '4'
+          - type: STRING
+            name: reference
+            value: AAAAF
+        - type: svggraph
+          name: Share of response time spent in SQL
+          y: '5'
+          width: '36'
+          height: '5'
+          fields:
+          - type: INTEGER
+            name: ds.0.dataset_type
+            value: '0'
+          - type: ITEM
+            name: ds.0.itemids.0
+            value:
+              host: Odoo by HTTP
+              key: odoo.http.sql_share
+          - type: STRING
+            name: ds.0.color.0
+            value: 2F6FB2
+          - type: INTEGER
+            name: ds.0.fill
+            value: '1'
+          - type: STRING
+            name: lefty_min
+            value: '0'
+          - type: INTEGER
+            name: legend_statistic
+            value: '1'
+          - type: INTEGER
+            name: legend_lines_mode
+            value: '1'
+          - type: INTEGER
+            name: legend_lines
+            value: '4'
+          - type: STRING
+            name: reference
+            value: AAAAG
+          - type: STRING
+            name: lefty_max
+            value: '100'
+        - type: svggraph
+          name: Slow requests and retried transactions
+          x: '36'
+          y: '5'
+          width: '36'
+          height: '5'
+          fields:
+          - type: INTEGER
+            name: ds.0.dataset_type
+            value: '0'
+          - type: ITEM
+            name: ds.0.itemids.0
+            value:
+              host: Odoo by HTTP
+              key: odoo.http.slow
+          - type: STRING
+            name: ds.0.color.0
+            value: 2F6FB2
+          - type: INTEGER
+            name: ds.0.fill
+            value: '1'
+          - type: INTEGER
+            name: ds.1.dataset_type
+            value: '0'
+          - type: ITEM
+            name: ds.1.itemids.0
+            value:
+              host: Odoo by HTTP
+              key: odoo.log.db_retry
+          - type: STRING
+            name: ds.1.color.0
+            value: E08A1E
+          - type: INTEGER
+            name: ds.1.fill
+            value: '1'
+          - type: STRING
+            name: lefty_min
+            value: '0'
+          - type: INTEGER
+            name: legend_statistic
+            value: '1'
+          - type: INTEGER
+            name: legend_lines_mode
+            value: '1'
+          - type: INTEGER
+            name: legend_lines
+            value: '4'
+          - type: STRING
+            name: reference
+            value: AAAAH
+        - type: svggraph
+          name: Errors
+          y: '10'
+          width: '36'
+          height: '5'
+          fields:
+          - type: INTEGER
+            name: ds.0.dataset_type
+            value: '0'
+          - type: ITEM
+            name: ds.0.itemids.0
+            value:
+              host: Odoo by HTTP
+              key: odoo.log.error
+          - type: STRING
+            name: ds.0.color.0
+            value: 2F6FB2
+          - type: INTEGER
+            name: ds.0.fill
+            value: '1'
+          - type: INTEGER
+            name: ds.1.dataset_type
+            value: '0'
+          - type: ITEM
+            name: ds.1.itemids.0
+            value:
+              host: Odoo by HTTP
+              key: odoo.http.server_error
+          - type: STRING
+            name: ds.1.color.0
+            value: E08A1E
+          - type: INTEGER
+            name: ds.1.fill
+            value: '1'
+          - type: INTEGER
+            name: ds.2.dataset_type
+            value: '0'
+          - type: ITEM
+            name: ds.2.itemids.0
+            value:
+              host: Odoo by HTTP
+              key: odoo.log.warning
+          - type: STRING
+            name: ds.2.color.0
+            value: 2E9E6B
+          - type: INTEGER
+            name: ds.2.fill
+            value: '1'
+          - type: STRING
+            name: lefty_min
+            value: '0'
+          - type: INTEGER
+            name: legend_statistic
+            value: '1'
+          - type: INTEGER
+            name: legend_lines_mode
+            value: '1'
+          - type: INTEGER
+            name: legend_lines
+            value: '4'
+          - type: STRING
+            name: reference
+            value: AAAAI
+        - type: svggraph
+          name: Requests running and cut off
+          x: '36'
+          y: '10'
+          width: '36'
+          height: '5'
+          fields:
+          - type: INTEGER
+            name: ds.0.dataset_type
+            value: '0'
+          - type: ITEM
+            name: ds.0.itemids.0
+            value:
+              host: Odoo by HTTP
+              key: odoo.http.running
+          - type: STRING
+            name: ds.0.color.0
+            value: 2F6FB2
+          - type: INTEGER
+            name: ds.0.fill
+            value: '1'
+          - type: INTEGER
+            name: ds.1.dataset_type
+            value: '0'
+          - type: ITEM
+            name: ds.1.itemids.0
+            value:
+              host: Odoo by HTTP
+              key: odoo.http.killed
+          - type: STRING
+            name: ds.1.color.0
+            value: E08A1E
+          - type: INTEGER
+            name: ds.1.fill
+            value: '1'
+          - type: STRING
+            name: lefty_min
+            value: '0'
+          - type: INTEGER
+            name: legend_statistic
+            value: '1'
+          - type: INTEGER
+            name: legend_lines_mode
+            value: '1'
+          - type: INTEGER
+            name: legend_lines
+            value: '4'
+          - type: STRING
+            name: reference
+            value: AAAAJ
+        - type: svggraph
+          name: Memory
+          y: '15'
+          width: '36'
+          height: '5'
+          fields:
+          - type: INTEGER
+            name: ds.0.dataset_type
+            value: '0'
+          - type: ITEM
+            name: ds.0.itemids.0
+            value:
+              host: Odoo by HTTP
+              key: odoo.memory.total
+          - type: STRING
+            name: ds.0.color.0
+            value: 2F6FB2
+          - type: INTEGER
+            name: ds.0.fill
+            value: '1'
+          - type: INTEGER
+            name: ds.1.dataset_type
+            value: '0'
+          - type: ITEM
+            name: ds.1.itemids.0
+            value:
+              host: Odoo by HTTP
+              key: odoo.memory.max
+          - type: STRING
+            name: ds.1.color.0
+            value: E08A1E
+          - type: INTEGER
+            name: ds.1.fill
+            value: '1'
+          - type: STRING
+            name: lefty_min
+            value: '0'
+          - type: INTEGER
+            name: legend_statistic
+            value: '1'
+          - type: INTEGER
+            name: legend_lines_mode
+            value: '1'
+          - type: INTEGER
+            name: legend_lines
+            value: '4'
+          - type: STRING
+            name: reference
+            value: AAAAK
+        - type: svggraph
+          name: Failed logins
+          x: '36'
+          y: '15'
+          width: '36'
+          height: '5'
+          fields:
+          - type: INTEGER
+            name: ds.0.dataset_type
+            value: '0'
+          - type: ITEM
+            name: ds.0.itemids.0
+            value:
+              host: Odoo by HTTP
+              key: odoo.log.login_failed
+          - type: STRING
+            name: ds.0.color.0
+            value: 2F6FB2
+          - type: INTEGER
+            name: ds.0.fill
+            value: '1'
+          - type: STRING
+            name: lefty_min
+            value: '0'
+          - type: INTEGER
+            name: legend_statistic
+            value: '1'
+          - type: INTEGER
+            name: legend_lines_mode
+            value: '1'
+          - type: INTEGER
+            name: legend_lines
+            value: '4'
+          - type: STRING
+            name: reference
+            value: AAAAL
+        - type: item
+          name: Last server error
+          y: '20'
+          width: '36'
+          height: '3'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Odoo by HTTP
+              key: odoo.http.last_server_error
+          - type: INTEGER
+            name: show.0
+            value: '2'
+          - type: INTEGER
+            name: value_size
+            value: '12'
+        - type: item
+          name: Last error in the log
+          x: '36'
+          y: '20'
+          width: '36'
+          height: '3'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: Odoo by HTTP
+              key: odoo.log.last_error
+          - type: INTEGER
+            name: show.0
+            value: '2'
+          - type: INTEGER
+            name: value_size
+            value: '12'
+      - name: Jobs, email and users
+        widgets:
+        - type: svggraph
+          name: 'Scheduled jobs: longest delay'
+          width: '36'
+          height: '5'
+          fields:
+          - type: INTEGER
+            name: ds.0.dataset_type
+            value: '0'
+          - type: ITEM
+            name: ds.0.itemids.0
+            value:
+              host: Odoo by HTTP
+              key: odoo.cron.overdue.max
+          - type: STRING
+            name: ds.0.color.0
+            value: 2F6FB2
+          - type: INTEGER
+            name: ds.0.fill
+            value: '1'
+          - type: STRING
+            name: lefty_min
+            value: '0'
+          - type: INTEGER
+            name: legend_statistic
+            value: '1'
+          - type: INTEGER
+            name: legend_lines_mode
+            value: '1'
+          - type: INTEGER
+            name: legend_lines
+            value: '4'
+          - type: STRING
+            name: reference
+            value: AAAAM
+        - type: svggraph
+          name: 'Scheduled jobs: overdue and failing'
+          x: '36'
+          width: '36'
+          height: '5'
+          fields:
+          - type: INTEGER
+            name: ds.0.dataset_type
+            value: '0'
+          - type: ITEM
+            name: ds.0.itemids.0
+            value:
+              host: Odoo by HTTP
+              key: odoo.cron.overdue
+          - type: STRING
+            name: ds.0.color.0
+            value: 2F6FB2
+          - type: INTEGER
+            name: ds.0.fill
+            value: '1'
+          - type: INTEGER
+            name: ds.1.dataset_type
+            value: '0'
+          - type: ITEM
+            name: ds.1.itemids.0
+            value:
+              host: Odoo by HTTP
+              key: odoo.cron.failing
+          - type: STRING
+            name: ds.1.color.0
+            value: E08A1E
+          - type: INTEGER
+            name: ds.1.fill
+            value: '1'
+          - type: STRING
+            name: lefty_min
+            value: '0'
+          - type: INTEGER
+            name: legend_statistic
+            value: '1'
+          - type: INTEGER
+            name: legend_lines_mode
+            value: '1'
+          - type: INTEGER
+            name: legend_lines
+            value: '4'
+          - type: STRING
+            name: reference
+            value: AAAAN
+        - type: svggraph
+          name: Email queue
+          y: '5'
+          width: '36'
+          height: '5'
+          fields:
+          - type: INTEGER
+            name: ds.0.dataset_type
+            value: '0'
+          - type: ITEM
+            name: ds.0.itemids.0
+            value:
+              host: Odoo by HTTP
+              key: odoo.mail.outgoing
+          - type: STRING
+            name: ds.0.color.0
+            value: 2F6FB2
+          - type: INTEGER
+            name: ds.0.fill
+            value: '1'
+          - type: INTEGER
+            name: ds.1.dataset_type
+            value: '0'
+          - type: ITEM
+            name: ds.1.itemids.0
+            value:
+              host: Odoo by HTTP
+              key: odoo.mail.failed_24h
+          - type: STRING
+            name: ds.1.color.0
+            value: E08A1E
+          - type: INTEGER
+            name: ds.1.fill
+            value: '1'
+          - type: STRING
+            name: lefty_min
+            value: '0'
+          - type: INTEGER
+            name: legend_statistic
+            value: '1'
+          - type: INTEGER
+            name: legend_lines_mode
+            value: '1'
+          - type: INTEGER
+            name: legend_lines
+            value: '4'
+          - type: STRING
+            name: reference
+            value: AAAAO
+        - type: svggraph
+          name: Age of the oldest waiting email
+          x: '36'
+          y: '5'
+          width: '36'
+          height: '5'
+          fields:
+          - type: INTEGER
+            name: ds.0.dataset_type
+            value: '0'
+          - type: ITEM
+            name: ds.0.itemids.0
+            value:
+              host: Odoo by HTTP
+              key: odoo.mail.oldest
+          - type: STRING
+            name: ds.0.color.0
+            value: 2F6FB2
+          - type: INTEGER
+            name: ds.0.fill
+            value: '1'
+          - type: STRING
+            name: lefty_min
+            value: '0'
+          - type: INTEGER
+            name: legend_statistic
+            value: '1'
+          - type: INTEGER
+            name: legend_lines_mode
+            value: '1'
+          - type: INTEGER
+            name: legend_lines
+            value: '4'
+          - type: STRING
+            name: reference
+            value: AAAAP
+        - type: svggraph
+          name: Users
+          y: '10'
+          width: '72'
+          height: '5'
+          fields:
+          - type: INTEGER
+            name: ds.0.dataset_type
+            value: '0'
+          - type: ITEM
+            name: ds.0.itemids.0
+            value:
+              host: Odoo by HTTP
+              key: odoo.users.online
+          - type: STRING
+            name: ds.0.color.0
+            value: 2F6FB2
+          - type: INTEGER
+            name: ds.0.fill
+            value: '1'
+          - type: INTEGER
+            name: ds.1.dataset_type
+            value: '0'
+          - type: ITEM
+            name: ds.1.itemids.0
+            value:
+              host: Odoo by HTTP
+              key: odoo.users.day
+          - type: STRING
+            name: ds.1.color.0
+            value: E08A1E
+          - type: INTEGER
+            name: ds.1.fill
+            value: '1'
+          - type: INTEGER
+            name: ds.2.dataset_type
+            value: '0'
+          - type: ITEM
+            name: ds.2.itemids.0
+            value:
+              host: Odoo by HTTP
+              key: odoo.users.internal
+          - type: STRING
+            name: ds.2.color.0
+            value: 2E9E6B
+          - type: INTEGER
+            name: ds.2.fill
+            value: '1'
+          - type: STRING
+            name: lefty_min
+            value: '0'
+          - type: INTEGER
+            name: legend_statistic
+            value: '1'
+          - type: INTEGER
+            name: legend_lines_mode
+            value: '1'
+          - type: INTEGER
+            name: legend_lines
+            value: '4'
+          - type: STRING
+            name: reference
+            value: AAAAQ
+    valuemaps:
+    - uuid: d0757b2bead246f59dc4fccdcd9d4846
+      name: Yes or no
+      mappings:
+      - value: '0'
+        newvalue: 'No'
+      - value: '1'
+        newvalue: 'Yes'
+    - uuid: fdb5d4f76887475dab2b795149cd81f7
+      name: HTTP status
+      mappings:
+      - value: '0'
+        newvalue: No connection
+      - value: '200'
+        newvalue: OK
+      - value: '301'
+        newvalue: Redirect
+      - value: '302'
+        newvalue: Redirect
+      - value: '303'
+        newvalue: Redirect
+      - value: '404'
+        newvalue: Not found
+      - value: '500'
+        newvalue: Server error
+      - value: '502'
+        newvalue: Bad gateway
+      - value: '503'
+        newvalue: Unavailable
+      - value: '504'
+        newvalue: Gateway timeout
+  triggers:
+  - uuid: 76fc0ef1374f482e92266757ec22d573
+    expression: min(/Odoo by HTTP/web.test.fail[Odoo login page],#3)>0
+    name: 'Odoo: Login page does not work'
+    priority: AVERAGE
+    description: The page did not load or did not contain the login form. Odoo may be showing an error page or the database selector (set dbfilter).
+    dependencies:
+    - name: 'Odoo: Web interface is down'
+      expression: count(/Odoo by HTTP/odoo.web.health,#3,"ne","200")=3
+    tags:
+    - tag: scope
+      value: availability
+  - uuid: 267fc87279b84c51beffa95017bbdd5f
+    expression: min(/Odoo by HTTP/web.test.time[Odoo login page,Login page,resp],5m)>{$ODOO.LOGIN.TIME.MAX}
+    name: 'Odoo: Login page is slow'
+    opdata: 'Load time: {ITEM.LASTVALUE1}'
+    priority: WARNING
+    description: Measured from the Zabbix server, so it includes the network and the reverse proxy.
+    dependencies:
+    - name: 'Odoo: Web interface is down'
+      expression: count(/Odoo by HTTP/odoo.web.health,#3,"ne","200")=3
+    tags:
+    - tag: scope
+      value: performance
+  - uuid: 47e8c1725430422bb0f2018c44a504f3
+    expression: max(/Odoo by HTTP/odoo.workers.running,5m)<last(/Odoo by HTTP/odoo.workers.configured)
+    name: 'Odoo: Fewer HTTP workers than configured'
+    opdata: 'Running: {ITEM.LASTVALUE1}, configured: {ITEM.LASTVALUE2}'
+    priority: WARNING
+    description: Workers cannot start or keep dying. Look at the Odoo log.
+    dependencies:
+    - name: 'Odoo: Web interface is down'
+      expression: count(/Odoo by HTTP/odoo.web.health,#3,"ne","200")=3
+    tags:
+    - tag: scope
+      value: availability
+  - uuid: 0192c4382bc4484995cef0d2778b62ae
+    expression: sum(/Odoo by HTTP/odoo.log.cron_failed,1h)>={$ODOO.CRON.FAILURES.MAX} and last(/Odoo by HTTP/odoo.cron.stores_failures)=0
+    name: 'Odoo: Scheduled jobs are failing'
+    event_name: 'Odoo: Scheduled jobs are failing: {?last(/{HOST.HOST}/odoo.log.last_cron_error)}'
+    priority: WARNING
+    description: For Odoo 17. From Odoo 18, each job has its own alert.
+    tags:
+    - tag: scope
+      value: notice
